@@ -1,0 +1,19 @@
+name: Hosted runner diagnostic
+on:
+  push:
+    branches: ['jarvis/device-profile-ci']
+    paths: ['.github/workflows/runner-probe.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 3
+    steps:
+      - name: Verify command execution
+        shell: bash
+        run: echo 'Hosted runner started successfully'
