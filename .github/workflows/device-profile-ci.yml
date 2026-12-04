@@ -1,0 +1,96 @@
+name: JARVIS device profile validation
+on:
+  push:
+    branches: ['jarvis/device-profile-ci']
+    paths: ['.github/workflows/device-profile-ci.yml', 'JARVIS_device_profile_ci_overlay.zip']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: device-profile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: never
+      PYTHONUTF8: '1'
+      JARVIS_DEVICE_PROFILE: '0'
+      JARVIS_AWARENESS: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify hosted toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cargo --version
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check source availability
+        id: sources
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          ready = Path('JARVIS_device_profile_ci_overlay.zip').is_file()
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              print('ready=' + str(ready).lower(), file=f)
+          if not ready:
+              print('::notice::Runner and toolchain validated; Rust overlay not present. Native tests have NOT run.')
+      - name: Prepare isolated sources from existing archives
+        if: steps.sources.outputs.ready == 'true'
+        shell: python
+        run: |
+          import zipfile
+          from pathlib import Path, PurePosixPath
+          def unpack(archive, prefix):
+              count = 0
+              with zipfile.ZipFile(archive) as z:
+                  for info in z.infolist():
+                      if info.is_dir() or not info.filename.startswith(prefix):
+                          continue
+                      rel = PurePosixPath(info.filename[len(prefix):])
+                      if not rel.parts or rel.is_absolute() or '..' in rel.parts or any(':' in s or chr(92) in s for s in rel.parts):
+                          raise ValueError('unsafe archive path')
+                      if info.file_size > 32*1024*1024:
+                          raise ValueError('oversized archive entry')
+                      target = Path('ci-work/r7_impl').joinpath(*rel.parts)
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      target.write_bytes(z.read(info))
+                      count += 1
+              assert count > 0
+          unpack('jarvis_r10_local_routing_repaired (2).zip', 'jarvis_r10_local_routing_repaired/r7_impl/')
+          unpack('JARVIS_device_profile_ci_overlay.zip', 'r7_impl/')
+          assert Path('ci-work/r7_impl/native/device_profile/Cargo.toml').is_file()
+      - name: Native unit and integration tests
+        if: steps.sources.outputs.ready == 'true'
+        working-directory: ci-work/r7_impl/native/device_profile
+        run: cargo test --release
+      - name: Build native library and executable
+        if: steps.sources.outputs.ready == 'true'
+        working-directory: ci-work/r7_impl/native/device_profile
+        run: cargo build --release --locked
+      - name: Install test-only Python dependencies
+        if: steps.sources.outputs.ready == 'true'
+        run: python -m pip install pytest==8.3.5 Send2Trash==1.8.3 psutil==7.0.0
+      - name: Existing Python bridge tests
+        if: steps.sources.outputs.ready == 'true'
+        working-directory: ci-work/r7_impl
+        run: python -m pytest -q tests/test_device_profile_bridge.py
+      - name: Real Rust C ABI and resource measurements
+        if: steps.sources.outputs.ready == 'true'
+        working-directory: ci-work/r7_impl
+        run: python native/device_profile/verification/measure_device_profile.py --project . --runs 100
+      - name: Require Rust sources for full validation
+        if: steps.sources.outputs.ready != 'true'
+        run: exit 1
